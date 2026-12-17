@@ -149,9 +149,10 @@
     }
     return false;
   }
-  /* Vencimento: dia 20 do mês seguinte à competência; antecipa se sáb/dom/feriado */
-  function calcVencimento(compMes, compAno) {
-    var mes = compMes + 1, ano = compAno;
+  /* Vencimento: dia 20 do mês seguinte à competência; antecipa se sáb/dom/feriado.
+     mesmoMes = true (guia com PA anual / 13º): dia 20 do próprio mês da competência */
+  function calcVencimento(compMes, compAno, mesmoMes) {
+    var mes = mesmoMes ? compMes : compMes + 1, ano = compAno;
     if (mes > 12) { mes = 1; ano++; }
     var d = new Date(ano, mes - 1, 20);
     var feriados = feriadosNacionais(ano);
@@ -190,15 +191,30 @@
     var mCnpj = texto.match(/(\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2})/);
     if (mCnpj) res.cnpj = soDigitos(mCnpj[1]);
     else res.erros.push('CNPJ não encontrado');
-    // Período de apuração: "Junho/2026" ou PA:06/2026
+    // Vencimento da guia (lido antes do período: usado no PA só com ano)
+    var mVenc = texto.match(/Data de Vencimento\s+(\d{2}\/\d{2}\/\d{4})/);
+    if (!mVenc) mVenc = texto.match(/(\d{2}\/\d{2}\/\d{4})/);
+    if (mVenc) res.vencimentoGuia = mVenc[1];
+    // Período de apuração: "Junho/2026", PA:06/2026 ou só o ano (PA:2026 — guia de 13º salário)
     var mPer = texto.match(/([A-Za-zçÇ]+)\s*\/\s*(\d{4})/);
     var mPA = texto.match(/PA:\s*(\d{2})\/(\d{4})/);
+    var mPAAno = texto.match(/PA:\s*(\d{4})(?![\d\/])/);
+    if (!mPAAno) mPAAno = texto.match(/Per[ií]odo de Apura[çc][ãa]o\s+(\d{4})(?![\d\/])/i);
     if (mPA) { res.mes = parseInt(mPA[1], 10); res.ano = parseInt(mPA[2], 10); }
     else if (mPer && MESES[mPer[1].toUpperCase()]) {
       res.mes = MESES[mPer[1].toUpperCase()]; res.ano = parseInt(mPer[2], 10);
+    } else if (mPAAno) {
+      // PA só com ano: competência = mês do vencimento da guia (ou mês atual, se não houver)
+      res.paAnual = true;
+      res.decimoTerceiro = /13\s*[ºo°]?\s*SAL[ÁA]RIO/i.test(texto);
+      if (res.vencimentoGuia) {
+        var pv = res.vencimentoGuia.split('/');
+        res.mes = parseInt(pv[1], 10); res.ano = parseInt(pv[2], 10);
+      } else {
+        var hoje = new Date();
+        res.mes = hoje.getMonth() + 1; res.ano = hoje.getFullYear();
+      }
     } else res.erros.push('Período de apuração não encontrado');
-    var mVenc = texto.match(/(\d{2}\/\d{2}\/\d{4})/);
-    if (mVenc) res.vencimentoGuia = mVenc[1];
     var mNum = texto.match(/(\d{2}\.\d{2}\.\d{5}\.\d{7}-\d)/);
     if (mNum) res.numeroDoc = mNum[1];
     var mTot = texto.match(/Valor Total do Documento\s+([\d\.]+,\d{2})/);
@@ -360,8 +376,8 @@
   function gerarXLSX(estado, empresas) {
     var wb = XLSX.utils.book_new();
     var comp = estado.competencia; // {mes, ano}
-    var mesStr = (comp.mes < 10 ? '0' : '') + comp.mes + '/' + comp.ano;
-    var venc = calcVencimento(comp.mes, comp.ano);
+    var mesStr = (comp.mes < 10 ? '0' : '') + comp.mes + '/' + comp.ano + (comp.paAnual ? ' (13º salário)' : '');
+    var venc = calcVencimento(comp.mes, comp.ano, comp.paAnual);
     var diaVenc = venc.getDate();
     var resumoLinhas = [];
     var COLS = ['A','B','C','D','E','F','G','H','I','J','K','L','M','N'];
@@ -406,7 +422,7 @@
         setCell(ws, 'K' + r, 0, 'n', ST_CEL_C);
         setCell(ws, 'L' + r, 'COMPETÊNCIA', 's', ST_CEL_C);
         setCell(ws, 'M' + r, diaVenc, 'n', ST_VENC);
-        setCell(ws, 'N' + r, 'SEGUINTE', 's', ST_CEL_C);
+        setCell(ws, 'N' + r, comp.paAnual ? 'COMPETÊNCIA' : 'SEGUINTE', 's', ST_CEL_C);
       }
       setCell(ws, 'A11', 'TOTAIS', 's', ST_TOT);
       setCell(ws, 'B11', '', 's', ST_TOT);
@@ -441,7 +457,7 @@
     wsR['!cols'] = [{wch:10},{wch:44},{wch:18}];
     XLSX.utils.book_append_sheet(wb, wsR, 'Resumo');
 
-    var nome = 'INSS_IRRF_FOLHA_' + (comp.mes < 10 ? '0' : '') + comp.mes + '_' + comp.ano + '.xlsx';
+    var nome = 'INSS_IRRF_FOLHA_' + (comp.mes < 10 ? '0' : '') + comp.mes + '_' + comp.ano + (comp.paAnual ? '_13SAL' : '') + '.xlsx';
     XLSX.writeFile(wb, nome);
     return nome;
   }
@@ -499,7 +515,7 @@
             g.sescJudicial = 0;
             setEstado(function(prev) {
               var novo = JSON.parse(JSON.stringify(prev));
-              if (!novo.competencia && g.mes) novo.competencia = { mes: g.mes, ano: g.ano };
+              if (!novo.competencia && g.mes) novo.competencia = { mes: g.mes, ano: g.ano, paAnual: !!g.paAnual };
               if (emp) {
                 if (novo.pfInss && novo.pfInss[emp.estab] !== undefined) g.pfApb = novo.pfInss[emp.estab];
                 novo.guias[emp.estab] = g;
@@ -585,7 +601,8 @@
 
     var qtdGuias = Object.keys(estado.guias).length;
     var compStr = estado.competencia
-      ? (estado.competencia.mes < 10 ? '0' : '') + estado.competencia.mes + '/' + estado.competencia.ano
+      ? (estado.competencia.mes < 10 ? '0' : '') + estado.competencia.mes + '/' + estado.competencia.ano +
+        (estado.competencia.paAnual ? ' (13º)' : '')
       : '—';
 
     return e('div', null,
@@ -692,7 +709,7 @@
               e('td', null, l.emp.estab),
               e('td', null, l.emp.sigla),
               e('td', null, fmtCNPJ(l.g.cnpj)),
-              e('td', null, (l.g.mes < 10 ? '0' : '') + l.g.mes + '/' + l.g.ano),
+              e('td', null, (l.g.mes < 10 ? '0' : '') + l.g.mes + '/' + l.g.ano + (l.g.paAnual ? ' (13º)' : '')),
               e('td', { className: 'num' }, fmt(l.g.totalGuia)),
               e('td', null, e('span', { className: 'badge ' + (ok ? 'ok' : 'err') }, ok ? 'OK' : 'VERIFICAR')),
               e('td', { className: 'muted' }, l.g.arquivo),
@@ -892,7 +909,8 @@
     var msg = msgSt[0], setMsg = msgSt[1];
     if (!estado.competencia) return e('div', { className: 'card' }, e('p', null, 'Importe as guias primeiro.'));
 
-    var venc = calcVencimento(estado.competencia.mes, estado.competencia.ano);
+    var paAnual = !!estado.competencia.paAnual;
+    var venc = calcVencimento(estado.competencia.mes, estado.competencia.ano, paAnual);
     var linhas = [];
     var totalGeral = 0;
     var i;
@@ -909,9 +927,9 @@
 
     return e('div', null,
       e('div', { className: 'card' },
-        e('h2', null, 'Prévia da exportação — competência ' + (estado.competencia.mes<10?'0':'') + estado.competencia.mes + '/' + estado.competencia.ano),
+        e('h2', null, 'Prévia da exportação — competência ' + (estado.competencia.mes<10?'0':'') + estado.competencia.mes + '/' + estado.competencia.ano + (paAnual ? ' (13º salário)' : '')),
         e('p', { className: 'muted', style: { marginBottom: 10 } },
-          'Vencimento calculado: dia ' + venc.getDate() + ' do mês seguinte (' +
+          'Vencimento calculado: dia ' + venc.getDate() + (paAnual ? ' do próprio mês (' : ' do mês seguinte (') +
           venc.toLocaleDateString('pt-BR') + ') — dia 20 antecipado se fim de semana/feriado.'),
         e('table', null,
           e('thead', null, e('tr', null,
